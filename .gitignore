@@ -1,0 +1,19 @@
+# Android / Gradle
+build/
+.gradle/
+.idea/
+*.iml
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Secrets
+.env
+*service-account*.json
+*firebase-adminsdk*.json
+
+# OS
+.DS_Store
+Thumbs.db

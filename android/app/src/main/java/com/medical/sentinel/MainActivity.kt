@@ -1,0 +1,78 @@
+package com.medical.sentinel
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.google.firebase.auth.FirebaseAuth
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
+
+private val Blue=Color(0xFF1769E0); private val Navy=Color(0xFF102A43); private val Pale=Color.White; private val SoftBlue=Color(0xFFEAF3FF)
+
+class MainActivity:ComponentActivity(){override fun onCreate(b:Bundle?){super.onCreate(b);setContent{MedicalSentinelApp()}}}
+
+class SentinelViewModel: androidx.lifecycle.ViewModel(){
+    private val auth:FirebaseAuth?=try{FirebaseAuth.getInstance()}catch(_:Exception){null}; private val repo:FirebaseRepository?=try{FirebaseRepository()}catch(_:Exception){null}
+    var signedIn by mutableStateOf(auth?.currentUser!=null); var mode by mutableStateOf("patient"); var screen by mutableStateOf("home")
+    var email by mutableStateOf(""); var password by mutableStateOf(""); var name by mutableStateOf(""); var allergiesText by mutableStateOf("penicillin"); var message by mutableStateOf("")
+    var ocrStatus by mutableStateOf(""); var isProcessing by mutableStateOf(false); var extracted by mutableStateOf(listOf<Medication>()); var current by mutableStateOf(listOf<Medication>()); var alerts by mutableStateOf(listOf<RiskAlert>()); var history by mutableStateOf(listOf<Medication>()); var patientName by mutableStateOf("Patient"); var uploadName by mutableStateOf("")
+    init { auth?.addAuthStateListener { firebaseAuth -> val user=firebaseAuth.currentUser; signedIn=user!=null; if(user!=null) loadData() } }
+    fun login(){val a=auth;if(a==null){message="Firebase is not configured. Add the real google-services.json.";return};a.signInWithEmailAndPassword(email.trim(),password).addOnSuccessListener{message="";screen="home"}.addOnFailureListener{message=it.message?:"Sign in failed"}}
+    fun register(){if(name.isBlank()){message="Enter your name";return};val a=auth;val r=repo;if(a==null||r==null){message="Firebase is not configured. Add the real google-services.json.";return};a.createUserWithEmailAndPassword(email.trim(),password).addOnSuccessListener{user->r.saveProfile(user.user!!.uid,name,email,allergiesText.split(",").map{it.trim()}.filter{it.isNotBlank()},"patient"){message="";screen="home"}}.addOnFailureListener{message=it.message?:"Registration failed"}}
+    fun logout(){auth?.signOut();signedIn=false;screen="home";history=emptyList();alerts=emptyList()}
+    private fun loadData(){val uid=auth?.currentUser?.uid?:return;val r=repo?:return;r.loadProfile(uid){p->patientName=p.name.ifBlank{"Patient"};allergiesText=p.allergies.joinToString()};r.loadMedications(uid){history=it};r.loadAlerts(uid){alerts=it}}
+    fun useDemo(){extracted=listOf(Medication("Amox","500 mg","3 times/day",5,confidence=.92f),Medication("Warfarin","5 mg","Once daily",30,confidence=.95f),Medication("Azithro","500 mg","Once daily",5,confidence=.88f));ocrStatus="Demo extraction ready. Review each row.";screen="review"}
+    fun extractText(text:String){isProcessing=false;val found=text.lines().mapNotNull{line->val match=Regex("(amox(?:icillin)?|azithro(?:mycin)?|cipro(?:floxacin)?|warfarin|ibuprofen|paracetamol|acetaminophen|metformin|amlodipine|simvastatin|clarithro(?:mycin)?|bactrim|cotrimoxazole)",RegexOption.IGNORE_CASE).find(line)?:return@mapNotNull null;val strength=Regex("\\d+(?:\\.\\d+)?\\s*(?:mg|mcg|g|ml)",RegexOption.IGNORE_CASE).find(line)?.value?:"";val frequency=when{Regex("3|three|tid",RegexOption.IGNORE_CASE).containsMatchIn(line)->"3 times/day";Regex("2|twice|bid",RegexOption.IGNORE_CASE).containsMatchIn(line)->"2 times/day";Regex("once|od|daily",RegexOption.IGNORE_CASE).containsMatchIn(line)->"Once daily";else->""};val duration=Regex("(\\d+)\\s*(day|days|week|weeks)",RegexOption.IGNORE_CASE).find(line)?.let{m->m.groupValues[1].toInt()*(if(m.groupValues[2].contains("week",true))7 else 1)}?:0;Medication(match.value,strength,frequency,duration,confidence=.72f)};extracted=found;ocrStatus=if(found.isEmpty())"OCR found no supported medicine. Use manual entry or demo extraction." else "OCR completed. Review every extracted row.";screen="review"}
+    fun startOcr(){isProcessing=true;ocrStatus="Reading prescription…"}
+    fun addManual(name:String,strength:String,frequency:String,duration:String){if(name.isNotBlank())extracted=extracted+Medication(name,strength,frequency,duration.toIntOrNull()?:0,confidence=1f)}
+    fun analyze(){current=extracted.map{it.copy(confirmed=true)};alerts=RiskEngine.analyze(current,history,allergiesText.split(",").map{it.trim()});screen="risks"}
+    fun save(){val uid=auth?.currentUser?.uid;val r=repo;if(uid==null||r==null){message="Firebase is not configured; results remain available for this session.";history=history+current;screen="home";return};current.forEach{r.saveMedication(uid,it)};alerts.forEach{r.saveAlert(uid,it)};history=history+current;screen="home"}
+}
+
+data class ProfileData(val name:String="",val email:String="",val allergies:List<String> = emptyList(),val role:String="patient")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable fun MedicalSentinelApp(vm:SentinelViewModel=viewModel()) { val context=LocalContext.current; val picker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->if(uri!=null&&!vm.isProcessing){vm.startOcr();vm.uploadName=uri.lastPathSegment?:"prescription";runOcr(context,uri){vm.extractText(it)}}}; MaterialTheme(colorScheme=lightColorScheme(primary=Blue,background=Pale,surface=Color.White)){if(!vm.signedIn) AuthScreen(vm) else Scaffold(topBar={TopAppBar(title={Text("Medical Sentinel",color=Navy)},actions={TextButton(onClick={vm.screen="clinician"}){Text("Clinician",color=Blue)};TextButton(onClick={vm.logout()}){Text("Sign out",color=Blue)}})}){pad->Box(Modifier.padding(pad)){when(vm.screen){"home"->Home(vm,{if(!vm.isProcessing)picker.launch("image/*")},{if(!vm.isProcessing)picker.launch("application/pdf")});"review"->Review(vm);"risks"->Risks(vm);"clinician"->Clinician(vm)}}}}}
+
+@Composable fun AuthScreen(vm:SentinelViewModel){var register by remember{mutableStateOf(false)};Column(Modifier.fillMaxSize().padding(horizontal=28.dp,vertical=42.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){Text("♥",style=MaterialTheme.typography.displaySmall,color=Blue);Text("Medical Sentinel",style=MaterialTheme.typography.headlineLarge,color=Navy);Text(if(register)"Create your patient profile" else "Safer medication care, in one place",color=Blue,style=MaterialTheme.typography.titleMedium);Text("Prescription review, medication history, and explainable safety alerts.",color=Color.Gray);Spacer(Modifier.height(10.dp));if(register)OutlinedTextField(vm.name,{vm.name=it},label={Text("Full name")},modifier=Modifier.fillMaxWidth());OutlinedTextField(vm.email,{vm.email=it},label={Text("Email")},modifier=Modifier.fillMaxWidth());OutlinedTextField(vm.password,{vm.password=it},label={Text("Password")},modifier=Modifier.fillMaxWidth());if(register)OutlinedTextField(vm.allergiesText,{vm.allergiesText=it},label={Text("Allergies, comma separated")},modifier=Modifier.fillMaxWidth());Button(onClick={if(register)vm.register()else vm.login()},modifier=Modifier.fillMaxWidth()){Text(if(register)"Create account" else "Sign in")};TextButton(onClick={register=!register}){Text(if(register)"Already have an account? Sign in" else "New patient? Create account",color=Blue)};if(vm.message.isNotBlank())Text(vm.message,color=Color(0xFFD33B4B))}}
+
+@Composable fun Home(vm:SentinelViewModel,onImage:()->Unit,onPdf:()->Unit){LazyColumn(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){item{Text("Good morning, ${vm.patientName}",style=MaterialTheme.typography.headlineMedium,color=Navy);Text("Medication safety overview",color=Color.Gray)};item{Card{Column(Modifier.padding(18.dp)){Text("Add a prescription",style=MaterialTheme.typography.titleLarge,color=Navy);Text("Upload an image or PDF, or use manual entry. OCR results are always reviewed before saving.",color=Color.Gray);if(vm.isProcessing){Spacer(Modifier.height(14.dp));LinearProgressIndicator(modifier=Modifier.fillMaxWidth());Text("Reading prescription. Please wait…",color=Blue)};Spacer(Modifier.height(12.dp));Button(onClick=onImage,enabled=!vm.isProcessing,modifier=Modifier.fillMaxWidth()){Text("Upload image prescription")};Spacer(Modifier.height(7.dp));OutlinedButton(onClick=onPdf,enabled=!vm.isProcessing,modifier=Modifier.fillMaxWidth()){Text("Upload PDF prescription")};Spacer(Modifier.height(7.dp));OutlinedButton(onClick={vm.useDemo()},enabled=!vm.isProcessing,modifier=Modifier.fillMaxWidth()){Text("Use demo extraction")};TextButton(onClick={vm.extracted=emptyList();vm.screen="review"},enabled=!vm.isProcessing){Text("Enter medicine manually")}}}};item{Card{Column(Modifier.padding(18.dp)){Text("Medication history",style=MaterialTheme.typography.titleLarge,color=Navy);if(vm.history.isEmpty())Text("No confirmed medicines yet.",color=Color.Gray) else vm.history.forEach{MedicationRow(it)}}}};item{if(vm.alerts.isNotEmpty())Card{Column(Modifier.padding(18.dp)){Text("Open risk alerts",style=MaterialTheme.typography.titleLarge,color=Navy);vm.alerts.forEach{AlertRow(it)}}}}}}
+
+@Composable fun Review(vm:SentinelViewModel){var manualName by remember{mutableStateOf("")};var manualStrength by remember{mutableStateOf("")};var manualFrequency by remember{mutableStateOf("")};var manualDuration by remember{mutableStateOf("")};LazyColumn(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){item{Text("Review extracted medicines",style=MaterialTheme.typography.headlineSmall,color=Navy);Text(vm.uploadName,color=Color.Gray);Text(vm.ocrStatus,color=Blue)};item{Card{Column(Modifier.padding(14.dp)){Text("Manual medicine entry",style=MaterialTheme.typography.titleMedium,color=Navy);OutlinedTextField(manualName,{manualName=it},label={Text("Medicine name")},modifier=Modifier.fillMaxWidth());OutlinedTextField(manualStrength,{manualStrength=it},label={Text("Strength")},modifier=Modifier.fillMaxWidth());OutlinedTextField(manualFrequency,{manualFrequency=it},label={Text("Frequency")},modifier=Modifier.fillMaxWidth());OutlinedTextField(manualDuration,{manualDuration=it},label={Text("Duration in days")},modifier=Modifier.fillMaxWidth());Button(onClick={vm.addManual(manualName,manualStrength,manualFrequency,manualDuration);manualName=""},modifier=Modifier.fillMaxWidth()){Text("Add medicine")}}}};itemsIndexed(vm.extracted){i,med->var name by remember(med){mutableStateOf(med.name)};var strength by remember(med){mutableStateOf(med.strength)};Card{Column(Modifier.padding(14.dp)){Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("Candidate ${i+1}",color=Navy);Text("${(med.confidence*100).toInt()}% confidence",color=if(med.confidence<.8)Color(0xFFB7791F) else Color(0xFF159560))};OutlinedTextField(name,{name=it;vm.extracted=vm.extracted.toMutableList().also{l->l[i]=l[i].copy(name=it)}},label={Text("Standardized medicine name")},modifier=Modifier.fillMaxWidth());OutlinedTextField(strength,{strength=it;vm.extracted=vm.extracted.toMutableList().also{l->l[i]=l[i].copy(strength=it)}},label={Text("Strength")},modifier=Modifier.fillMaxWidth());Text("${med.frequency} · ${med.durationDays} days",color=Color.Gray)}}};item{Button(onClick={vm.analyze()},modifier=Modifier.fillMaxWidth()){Text("Confirm medicines and analyze risks")}}}}
+
+@Composable fun Risks(vm:SentinelViewModel){LazyColumn(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){item{Text("Risk analysis",style=MaterialTheme.typography.headlineSmall,color=Navy);Text("These are screening signals for professional review, not diagnoses or instructions to stop treatment.",color=Color.Gray)};item{if(vm.alerts.isEmpty())Card{Text("No prototype rules triggered. Still ask a healthcare professional to verify every new medicine.",Modifier.padding(16.dp))}else vm.alerts.forEach{AlertRow(it)}};item{Button(onClick={vm.save()},modifier=Modifier.fillMaxWidth()){Text("Save to medication history")}}}}
+
+@Composable fun Clinician(vm:SentinelViewModel){LazyColumn(Modifier.fillMaxSize().padding(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){item{Text("Clinician review",style=MaterialTheme.typography.headlineSmall,color=Navy);Text("Review the authenticated patient medication history and risk alerts.",color=Color.Gray)};item{Card{Column(Modifier.padding(16.dp)){Text("Patient: ${vm.patientName}",style=MaterialTheme.typography.titleLarge,color=Navy);Text("Allergies: ${vm.allergiesText}",color=Color.Gray)}}};item{Text("Medication history",style=MaterialTheme.typography.titleLarge,color=Navy)};items(vm.history){MedicationRow(it)};item{Text("Risk alerts",style=MaterialTheme.typography.titleLarge,color=Navy)};item{vm.alerts.forEach{AlertRow(it)}}}}
+
+@Composable fun MedicationRow(m:Medication){Card{Column(Modifier.padding(14.dp)){Text(MedicineCatalog.find(m.name)?.genericName?:m.name,style=MaterialTheme.typography.titleMedium,color=Navy);Text("${m.strength} · ${m.frequency} · ${m.durationDays} days",color=Color.Gray);if(m.prescriber.isNotBlank())Text("Prescriber: ${m.prescriber}",color=Color.Gray)}}}
+@Composable fun AlertRow(a:RiskAlert){val bg=if(a.severity=="high")Color(0xFFFFF0F1) else Color(0xFFFFF6DB);Card(colors=CardDefaults.cardColors(containerColor=bg)){Column(Modifier.padding(14.dp)){Text("${a.severity.uppercase()}: ${a.title}",color=Navy,style=MaterialTheme.typography.titleMedium);Text(a.explanation,color=Color.DarkGray)}}}
+
+private fun runOcr(context:Context,uri:Uri,onText:(String)->Unit){
+    Executors.newSingleThreadExecutor().execute {
+        fun bitmapFromPdf():Bitmap?{val pfd:ParcelFileDescriptor=context.contentResolver.openFileDescriptor(uri,"r")?:return null;val renderer=PdfRenderer(pfd);if(renderer.pageCount==0){renderer.close();pfd.close();return null};val page=renderer.openPage(0);val bitmap=Bitmap.createBitmap((page.width*1.5f).toInt(),(page.height*1.5f).toInt(),Bitmap.Config.ARGB_8888);page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);page.close();renderer.close();pfd.close();return bitmap}
+        val task=try{if(context.contentResolver.getType(uri)=="application/pdf"){val bitmap=bitmapFromPdf();if(bitmap==null){onText("");return@execute};TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(InputImage.fromBitmap(bitmap,0))}else{TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(InputImage.fromFilePath(context,uri))}}catch(_:Exception){onText("");return@execute}
+        task.addOnSuccessListener{onText(it.text)}.addOnFailureListener{onText("")}
+    }
+}
