@@ -7,6 +7,15 @@ A medication-safety prototype with an Android app and a website that use the sam
 | `android/` | Kotlin and Jetpack Compose app: reads prescriptions, checks medicine risks, keeps history |
 | `web/` | Website: sign in, health dashboard, prescription upload |
 
+## Add your Firebase config
+
+The real config files are not in this repository. Copy the examples and fill in your own values from the Firebase console:
+
+```
+cp web/firebase-config.example.js web/firebase-config.js
+cp android/app/google-services.json.example android/app/google-services.json
+```
+
 ## Run the Android app
 
 Open the `android` folder in Android Studio, let Gradle sync, then run it. See `android/README.md` and `android/BUILDING_APK.md`.

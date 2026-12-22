@@ -28,7 +28,7 @@ This is a beginner-friendly native Android app for the medication-safety problem
 5. Enable Email/Password Authentication and Realtime Database.
 6. Add authenticated-user database rules from the web project, adapting paths for the app.
 
-The included `FirebaseRepository` persists patient profiles, medications, and alerts in Realtime Database. The included `google-services.json` is a placeholder and must be replaced with the real Android file before Firebase login and persistence can work.
+The included `FirebaseRepository` persists patient profiles, medications, and alerts in Realtime Database. `google-services.json` is not in this repository (see `google-services.json.example`). Add the real Android file before Firebase login and persistence can work.
 
 ## OCR implementation note
 

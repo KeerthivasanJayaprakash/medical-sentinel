@@ -17,3 +17,7 @@ local.properties
 # OS
 .DS_Store
 Thumbs.db
+
+# Firebase config with real keys (copy the .example files)
+android/app/google-services.json
+web/firebase-config.js
